@@ -1,0 +1,15 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.egg-info/
+
+# Environment secrets
+.env
+
+# OS/editor noise
+.DS_Store
+.vscode/settings.json
+
+# Docker
+*.log
