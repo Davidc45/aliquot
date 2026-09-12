@@ -23,7 +23,7 @@ def create_app():
 
     from app.health.routes import health_bp
     from app.samples.routes import samples_bp
-    app.register_blueprint(health_bp)
-    app.register_blueprint(samples_bp)
+    app.register_blueprint(health_bp, url_prefix="/health")
+    app.register_blueprint(samples_bp, url_prefix="/samples")
 
     return app
