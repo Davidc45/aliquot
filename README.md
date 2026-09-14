@@ -2,8 +2,6 @@
 
 A sample chain-of-custody and kit-order middleware API — Flask + Postgres, containerized, with HMAC-verified webhook intake and enforced sample state-machine transitions.
 
-**Disclosure:** this is a self-directed demo project, not affiliated with or built for any specific company.
-
 ## What it does
 
 Aliquot models the two halves of a typical lab-ops backend:
