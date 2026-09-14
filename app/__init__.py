@@ -1,11 +1,22 @@
 # app/__init__.py
+import os
 import time
 
 from flask import Flask, g
 
+from app.config import config_mapping
 
-def create_app():
+
+def create_app(config_name=None):
+
+    if not config_name:
+        config_name = os.environ.get("FLASK_ENV", "development")
+
     app = Flask(__name__)
+
+    selected_config = config_mapping[config_name]
+
+    app.config.from_object(selected_config)
 
     @app.route("/")
     def index():
