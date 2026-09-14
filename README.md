@@ -101,6 +101,47 @@ Every error response uses a consistent envelope. `details` is always present as 
 
 `code` is a small fixed set, not an ad-hoc string per exception: `BAD_REQUEST`, `VALIDATION_ERROR`, `NOT_FOUND`, `AUTH_REQUIRED`, `CONFLICT`, `ILLEGAL_TRANSITION`.
 
+## Try it live — no setup required
+
+Live at **https://aliquot.onrender.com**. These commands are copy-paste ready against the real deployment (note: hosted on Render's free tier, so the first request after idle may take a few seconds to wake up).
+
+```bash
+# Health check
+curl https://aliquot.onrender.com/health/
+
+# Kit-order webhook intake (HMAC verified, idempotent) — this demo order is
+# already seeded in the live DB, so you'll see "ignored: duplicate delivery"
+# rather than "created" — that's the idempotency guarantee working as designed,
+# not a bug. It also means the samples below already exist to query against.
+curl -X POST https://aliquot.onrender.com/api/v1/webhooks/kit-orders \
+  -H "Content-Type: application/json" \
+  -H "X-Signature: 45c4bfda8fb240a642307ccbcf196dfc32ba9d18a19b6b9148d07eb664161f6f" \
+  -d '{"external_order_id":"DEMO-ORDER-001","ordered_at":"2026-09-14T12:00:00","customer":{"name":"Demo Customer","email":"demo@example.com","external_ref":"shopify-demo-1"},"samples":[{"accession_id":"DEMO-ACC-001","sample_type":"saliva"},{"accession_id":"DEMO-ACC-002","sample_type":"blood"}]}'
+
+# List samples (requires API key)
+curl -H "X-API-Key: 4a746bc9f826aec92359318f6641c2aee02e254fcb9d3d477c599e71d91da5bf" \
+  https://aliquot.onrender.com/api/v1/samples
+
+# Get one sample by accession id
+curl -H "X-API-Key: 4a746bc9f826aec92359318f6641c2aee02e254fcb9d3d477c599e71d91da5bf" \
+  https://aliquot.onrender.com/api/v1/samples/DEMO-ACC-001
+
+# Move it through the state machine (legal transition)
+curl -X POST https://aliquot.onrender.com/api/v1/samples/DEMO-ACC-001/transitions \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: 4a746bc9f826aec92359318f6641c2aee02e254fcb9d3d477c599e71d91da5bf" \
+  -d '{"to_status": "RECEIVED", "actor": "demo-reviewer"}'
+
+# Attempt an illegal transition (skipping straight to COMPLETE) — demonstrates
+# the state machine rejecting an invalid move with a 409 and the error envelope
+curl -X POST https://aliquot.onrender.com/api/v1/samples/DEMO-ACC-001/transitions \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: 4a746bc9f826aec92359318f6641c2aee02e254fcb9d3d477c599e71d91da5bf" \
+  -d '{"to_status": "COMPLETE", "actor": "demo-reviewer"}'
+```
+
+This hits a live, shared database — exact responses (especially the transition examples) may vary slightly depending on what earlier visitors have already done to this same demo data. That's expected, not a bug.
+
 ## Running it
 
 ### With Docker (recommended — no manual setup steps)
