@@ -5,6 +5,12 @@ class Config:
     """Base Configuration shared across all environments"""
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SECRET_KEY = os.environ.get("SECRET_KEY")
+    WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET")
+    API_KEY = os.environ.get("API_KEY")
+
+    @staticmethod
+    def init_app(app):
+        """Hook for pre-config setup. Base does nothing"""
 
 class DevelopmentConfig(Config):
     """FAIL-SOFT: Forgiving configuration for local development
@@ -34,14 +40,17 @@ class ProductionConfig(Config):
     """FAIL-FAST: Strict and brittle configuration for live deployment
     If critical variables are missing, the server will intentionally
     crash on startup"""
-    # ensure a secret key is set 
-    if not Config.SECRET_KEY:
-        raise RuntimeError("FATAL CRASH: SECRET_KEY environment var is missing in prod")
-    # ensure a database string is explicitly provided
     SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL")
-    if not SQLALCHEMY_DATABASE_URI:
-        raise RuntimeError("FATAL CRASH: DATABASE_URL environment variable is missing in Production!")
 
+    @classmethod
+    def init_app(cls, app):
+        super().init_app(app)
+        required = ["SECRET_KEY", "DATABASE_URL", "WEBHOOK_SECRET"]
+        missing = [key for key in required if not os.environ.get(key)]
+        if missing:
+            raise RuntimeError(
+                f"FATAL CRASH: missing required env vars in production: {', '.join(missing)}"
+            )
 
 config_mapping = {
      "development" : DevelopmentConfig,
