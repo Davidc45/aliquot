@@ -1,0 +1,488 @@
+{
+  "info": {
+    "name": "Aliquot API — live demo",
+    "description": "Runs against the live deployment at https://aliquot.onrender.com. Use Run collection to execute every request in order with pass/fail checks, or click through them one at a time.\n\nThe live service is on Render's free tier: the first request after it has been idle can take up to a minute while it wakes.\n\nFolder 2 registers a brand-new sample with a unique accession id on every run, so the state-machine walkthrough always starts from REGISTERED, whatever earlier visitors did.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://aliquot.onrender.com" },
+    { "key": "apiKey", "value": "4a746bc9f826aec92359318f6641c2aee02e254fcb9d3d477c599e71d91da5bf" },
+    { "key": "webhookSignature", "value": "45c4bfda8fb240a642307ccbcf196dfc32ba9d18a19b6b9148d07eb664161f6f" },
+    { "key": "kitOrderId", "value": "1" },
+    { "key": "accessionId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1 · Quick tour",
+      "item": [
+        {
+          "name": "Health check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('status is OK', () => pm.expect(pm.response.json().status).to.eql('OK'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/health/",
+            "description": "Unauthenticated liveness check. If this one is slow, the free-tier instance is waking up."
+          }
+        },
+        {
+          "name": "Kit-order webhook (replay is ignored)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('duplicate delivery is ignored, not re-processed', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('ignored');",
+                  "  pm.expect(body.reason).to.eql('duplicate delivery');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Signature", "value": "{{webhookSignature}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"external_order_id\":\"DEMO-ORDER-001\",\"ordered_at\":\"2026-09-14T12:00:00\",\"customer\":{\"name\":\"Demo Customer\",\"email\":\"demo@example.com\",\"external_ref\":\"shopify-demo-1\"},\"samples\":[{\"accession_id\":\"DEMO-ACC-001\",\"sample_type\":\"saliva\"},{\"accession_id\":\"DEMO-ACC-002\",\"sample_type\":\"blood\"}]}"
+            },
+            "url": "{{baseUrl}}/api/v1/webhooks/kit-orders",
+            "description": "An HMAC-signed kit order, as Shopify would send it. This order was already delivered once, so the API recognizes the external_order_id and ignores the replay instead of creating duplicates.\n\nThe signature is computed over the exact body bytes. Editing the body (even whitespace) invalidates it and returns 401."
+          }
+        },
+        {
+          "name": "List samples",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('paginated envelope', () => pm.expect(body).to.include.keys('results', 'page', 'per_page', 'total'));",
+                  "const demo = body.results.find(s => s.accession_id === 'DEMO-ACC-001');",
+                  "if (demo) pm.collectionVariables.set('kitOrderId', String(demo.kit_order_id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/samples?page=1&per_page=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "samples"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "per_page", "value": "20" },
+                { "key": "status", "value": "COMPLETE", "disabled": true }
+              ]
+            },
+            "description": "Paginated list. Enable the status query param to filter (REGISTERED, RECEIVED, ACCESSIONED, IN_TESTING, COMPLETE, REJECTED, FAILED_QC)."
+          }
+        },
+        {
+          "name": "Get a demo sample",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('correct sample', () => pm.expect(pm.response.json().accession_id).to.eql('DEMO-ACC-001'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+            "url": "{{baseUrl}}/api/v1/samples/DEMO-ACC-001"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2 · Walk your own sample through the state machine",
+      "description": "Registers a fresh sample, then moves it REGISTERED → RECEIVED → ACCESSIONED → IN_TESTING → COMPLETE, with one illegal skip along the way. Every legal move writes an append-only custody event.",
+      "item": [
+        {
+          "name": "Register a new sample",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('accessionId', 'TRY-' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('starts in REGISTERED', () => pm.expect(pm.response.json().status).to.eql('REGISTERED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accession_id\": \"{{accessionId}}\",\n  \"kit_order_id\": {{kitOrderId}},\n  \"sample_type\": \"saliva\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples",
+            "description": "A pre-request script generates a unique accession id (TRY-<timestamp>) so every run starts clean."
+          }
+        },
+        {
+          "name": "REGISTERED → RECEIVED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('now RECEIVED', () => pm.expect(pm.response.json().status).to.eql('RECEIVED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_status\": \"RECEIVED\",\n  \"actor\": \"postman-demo\",\n  \"note\": \"Kit arrived at the lab\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}/transitions"
+          }
+        },
+        {
+          "name": "Illegal skip: RECEIVED → COMPLETE (409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+                  "pm.test('ILLEGAL_TRANSITION error envelope', () => {",
+                  "  const err = pm.response.json().error;",
+                  "  pm.expect(err.code).to.eql('ILLEGAL_TRANSITION');",
+                  "  pm.expect(err).to.have.property('details');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_status\": \"COMPLETE\",\n  \"actor\": \"postman-demo\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}/transitions",
+            "description": "Skipping accessioning and testing is rejected by the service layer. The sample stays RECEIVED and no custody event is written."
+          }
+        },
+        {
+          "name": "RECEIVED → ACCESSIONED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('now ACCESSIONED', () => pm.expect(pm.response.json().status).to.eql('ACCESSIONED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_status\": \"ACCESSIONED\",\n  \"actor\": \"postman-demo\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}/transitions"
+          }
+        },
+        {
+          "name": "ACCESSIONED → IN_TESTING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('now IN_TESTING', () => pm.expect(pm.response.json().status).to.eql('IN_TESTING'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_status\": \"IN_TESTING\",\n  \"actor\": \"postman-demo\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}/transitions"
+          }
+        },
+        {
+          "name": "IN_TESTING → COMPLETE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('now COMPLETE', () => pm.expect(pm.response.json().status).to.eql('COMPLETE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_status\": \"COMPLETE\",\n  \"actor\": \"postman-demo\",\n  \"note\": \"Results released\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}/transitions"
+          }
+        },
+        {
+          "name": "COMPLETE is terminal (409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+                  "pm.test('ILLEGAL_TRANSITION', () => pm.expect(pm.response.json().error.code).to.eql('ILLEGAL_TRANSITION'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to_status\": \"RECEIVED\",\n  \"actor\": \"postman-demo\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}/transitions",
+            "description": "COMPLETE, REJECTED and FAILED_QC have no outgoing transitions."
+          }
+        },
+        {
+          "name": "Get your sample",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('ended in COMPLETE', () => pm.expect(pm.response.json().status).to.eql('COMPLETE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+            "url": "{{baseUrl}}/api/v1/samples/{{accessionId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3 · Error handling",
+      "description": "Each failure returns the same JSON envelope: { error: { code, message, details } }.",
+      "item": [
+        {
+          "name": "Missing API key (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('AUTH_REQUIRED', () => pm.expect(pm.response.json().error.code).to.eql('AUTH_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/samples"
+          }
+        },
+        {
+          "name": "Bad webhook signature (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('AUTH_REQUIRED', () => pm.expect(pm.response.json().error.code).to.eql('AUTH_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Signature", "value": "not-a-real-signature" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"external_order_id\":\"FORGED-ORDER\",\"ordered_at\":\"2026-09-14T12:00:00\",\"customer\":{\"name\":\"Mallory\",\"email\":\"mallory@example.com\"},\"samples\":[]}"
+            },
+            "url": "{{baseUrl}}/api/v1/webhooks/kit-orders",
+            "description": "A forged order is rejected before the payload is even parsed."
+          }
+        },
+        {
+          "name": "Validation error (422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('422 Unprocessable', () => pm.response.to.have.status(422));",
+                  "pm.test('field-level details', () => {",
+                  "  const err = pm.response.json().error;",
+                  "  pm.expect(err.code).to.eql('VALIDATION_ERROR');",
+                  "  pm.expect(err.details).to.be.an('array').that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sample_type\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples"
+          }
+        },
+        {
+          "name": "Duplicate accession id (409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+                  "pm.test('CONFLICT', () => pm.expect(pm.response.json().error.code).to.eql('CONFLICT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{apiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accession_id\": \"DEMO-ACC-001\",\n  \"kit_order_id\": {{kitOrderId}},\n  \"sample_type\": \"saliva\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/samples"
+          }
+        },
+        {
+          "name": "Unknown sample (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found', () => pm.response.to.have.status(404));",
+                  "pm.test('NOT_FOUND', () => pm.expect(pm.response.json().error.code).to.eql('NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+            "url": "{{baseUrl}}/api/v1/samples/DOES-NOT-EXIST"
+          }
+        }
+      ]
+    }
+  ]
+}
