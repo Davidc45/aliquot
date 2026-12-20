@@ -1,0 +1,468 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Aliquot API",
+    "version": "1.0.0",
+    "description": "Sample chain-of-custody and kit-order middleware API. Flask + Postgres, with HMAC-verified webhook intake and an enforced sample state machine.\n\n**Every request on this page hits the live API.** The demo API key is already filled in, so just open an endpoint and click **Execute**.\n\n### Suggested walkthrough\n1. **POST /api/v1/samples**: register your own sample. Its accession id (`__TRY_ID__`) was generated for this visit and is pre-filled everywhere below.\n2. **POST /api/v1/samples/{accession_id}/transitions**: move it through the lifecycle. Pick a step from the *Examples* dropdown, in order: `RECEIVED` → `ACCESSIONED` → `IN_TESTING` → `COMPLETE`. Try the *illegal skip* example to see a 409.\n3. **GET /api/v1/samples/{accession_id}**: check where it ended up.\n4. **POST /api/v1/webhooks/kit-orders**: replay a signed kit order and watch idempotency ignore the duplicate.\n\nThe service runs on Render's free tier, so the first request after it's been idle can take up to a minute while it wakes. Source: [github.com/Davidc45/aliquot](https://github.com/Davidc45/aliquot)"
+  },
+  "x-demo": {
+    "apiKey": "4a746bc9f826aec92359318f6641c2aee02e254fcb9d3d477c599e71d91da5bf"
+  },
+  "servers": [
+    { "url": "/", "description": "This deployment" }
+  ],
+  "tags": [
+    { "name": "Samples", "description": "Internal LIMS: sample registration, lookup, and state-machine transitions. Requires `X-API-Key`." },
+    { "name": "Webhooks", "description": "E-commerce intake: HMAC-signed kit orders from Shopify or another storefront." },
+    { "name": "Health", "description": "Liveness check." }
+  ],
+  "security": [{ "ApiKeyAuth": [] }],
+  "paths": {
+    "/api/v1/samples": {
+      "post": {
+        "tags": ["Samples"],
+        "summary": "Register a sample",
+        "description": "Creates a sample in `REGISTERED`. `kit_order_id` must reference an existing kit order; the live demo order is `1`.\n\nRegistering the same `accession_id` twice returns `409 CONFLICT`.",
+        "operationId": "createSample",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SampleCreate" },
+              "example": {
+                "accession_id": "__TRY_ID__",
+                "kit_order_id": 1,
+                "sample_type": "saliva"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Sample created.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Sample" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "422": { "$ref": "#/components/responses/ValidationFailed" }
+        }
+      },
+      "get": {
+        "tags": ["Samples"],
+        "summary": "List samples",
+        "description": "Paginated list, optionally filtered by status.",
+        "operationId": "listSamples",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/SampleStatus" }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "default": 1 }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of samples.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SampleList" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/v1/samples/{accession_id}/transitions": {
+      "post": {
+        "tags": ["Samples"],
+        "summary": "Move a sample to a new status",
+        "description": "Validated against the state machine below. Every legal move appends a custody event, which can never be updated or deleted (enforced by an ORM listener and a Postgres trigger).\n\n| From | Allowed next |\n|---|---|\n| `REGISTERED` | `RECEIVED`, `REJECTED` |\n| `RECEIVED` | `ACCESSIONED`, `REJECTED` |\n| `ACCESSIONED` | `IN_TESTING`, `FAILED_QC` |\n| `IN_TESTING` | `COMPLETE`, `FAILED_QC` |\n| `COMPLETE`, `REJECTED`, `FAILED_QC` | none (terminal) |\n\nAnything else returns `409 ILLEGAL_TRANSITION` and writes nothing.",
+        "operationId": "transitionSample",
+        "parameters": [{ "$ref": "#/components/parameters/AccessionId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TransitionRequest" },
+              "examples": {
+                "received": {
+                  "summary": "1. REGISTERED → RECEIVED",
+                  "value": { "to_status": "RECEIVED", "actor": "demo-reviewer", "note": "Kit arrived at the lab" }
+                },
+                "accessioned": {
+                  "summary": "2. RECEIVED → ACCESSIONED",
+                  "value": { "to_status": "ACCESSIONED", "actor": "demo-reviewer" }
+                },
+                "inTesting": {
+                  "summary": "3. ACCESSIONED → IN_TESTING",
+                  "value": { "to_status": "IN_TESTING", "actor": "demo-reviewer" }
+                },
+                "complete": {
+                  "summary": "4. IN_TESTING → COMPLETE",
+                  "value": { "to_status": "COMPLETE", "actor": "demo-reviewer", "note": "Results released" }
+                },
+                "illegalSkip": {
+                  "summary": "Illegal skip: straight to COMPLETE (409 unless the sample is IN_TESTING)",
+                  "value": { "to_status": "COMPLETE", "actor": "demo-reviewer" }
+                },
+                "reject": {
+                  "summary": "Reject (only from REGISTERED or RECEIVED)",
+                  "value": { "to_status": "REJECTED", "actor": "demo-reviewer", "note": "Tube leaked in transit" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Transition applied; returns the updated sample.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Sample" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The move isn't allowed from the sample's current status.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+                "example": {
+                  "error": {
+                    "code": "ILLEGAL_TRANSITION",
+                    "message": "Cannot transition sample from RECEIVED to COMPLETE.",
+                    "details": null
+                  }
+                }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/ValidationFailed" }
+        }
+      }
+    },
+    "/api/v1/samples/{accession_id}": {
+      "get": {
+        "tags": ["Samples"],
+        "summary": "Get a sample",
+        "operationId": "getSample",
+        "parameters": [{ "$ref": "#/components/parameters/AccessionId" }],
+        "responses": {
+          "200": {
+            "description": "The sample.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Sample" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "patch": {
+        "tags": ["Samples"],
+        "summary": "Update a sample",
+        "description": "Partial update of descriptive fields. Status can only change through the transitions endpoint.",
+        "operationId": "updateSample",
+        "parameters": [{ "$ref": "#/components/parameters/AccessionId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SampleUpdate" },
+              "example": { "sample_type": "blood" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated sample.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Sample" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/ValidationFailed" }
+        }
+      }
+    },
+    "/api/v1/webhooks/kit-orders": {
+      "post": {
+        "tags": ["Webhooks"],
+        "summary": "Receive a kit order",
+        "description": "Authenticated by an HMAC-SHA256 signature of the raw request body in `X-Signature`, not by the API key, because it verifies the sender rather than a caller.\n\nThe pre-filled order was already delivered once, so executing it returns `200 ignored: duplicate delivery`: the `external_order_id` dedupe key stops a replay from creating duplicate customers, orders, or samples.\n\nThe signature covers the exact body bytes (this page sends the body minified, as a storefront would). Change any value in the body and you'll get `401 AUTH_REQUIRED`, which is the point.",
+        "operationId": "receiveKitOrder",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-Signature",
+            "in": "header",
+            "required": true,
+            "description": "Hex-encoded HMAC-SHA256 of the raw body, keyed with the shared webhook secret.",
+            "schema": { "type": "string" },
+            "example": "45c4bfda8fb240a642307ccbcf196dfc32ba9d18a19b6b9148d07eb664161f6f"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/KitOrderWebhook" },
+              "example": {
+                "external_order_id": "DEMO-ORDER-001",
+                "ordered_at": "2026-09-14T12:00:00",
+                "customer": { "name": "Demo Customer", "email": "demo@example.com", "external_ref": "shopify-demo-1" },
+                "samples": [
+                  { "accession_id": "DEMO-ACC-001", "sample_type": "saliva" },
+                  { "accession_id": "DEMO-ACC-002", "sample_type": "blood" }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Duplicate delivery; nothing was created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebhookIgnored" }
+              }
+            }
+          },
+          "201": {
+            "description": "New order; customer (if new), order, and samples created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebhookCreated" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid signature.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+                "example": {
+                  "error": { "code": "AUTH_REQUIRED", "message": "Invalid or missing webhook signature.", "details": null }
+                }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/ValidationFailed" }
+        }
+      }
+    },
+    "/health/": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Health check",
+        "operationId": "health",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The service is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "status": { "type": "string", "example": "OK" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApiKeyAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "Shared key for `/api/v1/samples/*`. The public demo key is pre-filled on this page."
+      }
+    },
+    "parameters": {
+      "AccessionId": {
+        "name": "accession_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "maxLength": 50 },
+        "examples": {
+          "yours": { "summary": "Your sample from this visit", "value": "__TRY_ID__" },
+          "demo": { "summary": "Shared demo sample", "value": "DEMO-ACC-001" }
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing or invalid API key.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+            "example": { "error": { "code": "AUTH_REQUIRED", "message": "Missing or invalid API key.", "details": null } }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No sample with that accession id.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+            "example": { "error": { "code": "NOT_FOUND", "message": "Sample with accession_id 'DOES-NOT-EXIST' does not exist.", "details": null } }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "A sample with that accession id already exists.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+            "example": { "error": { "code": "CONFLICT", "message": "Sample with accession_id 'DEMO-ACC-001' already exists.", "details": null } }
+          }
+        }
+      },
+      "ValidationFailed": {
+        "description": "The request body failed validation. `details` lists each bad field.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+            "example": {
+              "error": {
+                "code": "VALIDATION_ERROR",
+                "message": "Invalid sample data.",
+                "details": [{ "field": "accession_id", "issue": "Missing data for required field." }]
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "SampleStatus": {
+        "type": "string",
+        "enum": ["REGISTERED", "RECEIVED", "ACCESSIONED", "IN_TESTING", "COMPLETE", "REJECTED", "FAILED_QC"]
+      },
+      "Sample": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "example": 3 },
+          "accession_id": { "type": "string", "example": "TRY-M5X2K9" },
+          "kit_order_id": { "type": "integer", "example": 1 },
+          "sample_type": { "type": "string", "example": "saliva" },
+          "status": { "$ref": "#/components/schemas/SampleStatus" },
+          "received_at": { "type": "string", "format": "date-time", "nullable": true },
+          "storage_location_id": { "type": "integer", "nullable": true }
+        }
+      },
+      "SampleList": {
+        "type": "object",
+        "properties": {
+          "results": { "type": "array", "items": { "$ref": "#/components/schemas/Sample" } },
+          "page": { "type": "integer", "example": 1 },
+          "per_page": { "type": "integer", "example": 20 },
+          "total": { "type": "integer", "example": 2 }
+        }
+      },
+      "SampleCreate": {
+        "type": "object",
+        "required": ["accession_id", "kit_order_id", "sample_type"],
+        "properties": {
+          "accession_id": { "type": "string", "minLength": 1, "maxLength": 50 },
+          "kit_order_id": { "type": "integer" },
+          "sample_type": { "type": "string", "minLength": 1, "maxLength": 50 },
+          "storage_location_id": { "type": "integer", "nullable": true }
+        }
+      },
+      "SampleUpdate": {
+        "type": "object",
+        "properties": {
+          "sample_type": { "type": "string", "minLength": 1, "maxLength": 50 },
+          "storage_location_id": { "type": "integer", "nullable": true }
+        }
+      },
+      "TransitionRequest": {
+        "type": "object",
+        "required": ["to_status", "actor"],
+        "properties": {
+          "to_status": { "$ref": "#/components/schemas/SampleStatus" },
+          "actor": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Who performed the step; recorded on the custody event." },
+          "note": { "type": "string", "nullable": true, "maxLength": 500 }
+        }
+      },
+      "KitOrderWebhook": {
+        "type": "object",
+        "required": ["external_order_id", "ordered_at", "customer", "samples"],
+        "properties": {
+          "external_order_id": { "type": "string", "description": "Storefront order id; the idempotency key." },
+          "ordered_at": { "type": "string", "format": "date-time", "description": "When the order was placed on the storefront (ISO 8601). Never defaulted." },
+          "customer": {
+            "type": "object",
+            "required": ["name", "email"],
+            "properties": {
+              "name": { "type": "string" },
+              "email": { "type": "string", "format": "email" },
+              "external_ref": { "type": "string" }
+            }
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["accession_id", "sample_type"],
+              "properties": {
+                "accession_id": { "type": "string" },
+                "sample_type": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "WebhookIgnored": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "example": "ignored" },
+          "reason": { "type": "string", "example": "duplicate delivery" }
+        }
+      },
+      "WebhookCreated": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "example": "created" },
+          "kit_order_id": { "type": "integer", "example": 2 },
+          "sample_count": { "type": "integer", "example": 2 }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": ["BAD_REQUEST", "VALIDATION_ERROR", "NOT_FOUND", "AUTH_REQUIRED", "CONFLICT", "ILLEGAL_TRANSITION"]
+              },
+              "message": { "type": "string" },
+              "details": {
+                "type": "array",
+                "nullable": true,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": { "type": "string" },
+                    "issue": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

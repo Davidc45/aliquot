@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aliquot API — try it live</title>
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui.css"
+        integrity="sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc"
+        crossorigin="anonymous">
+  <style>
+    body { margin: 0; }
+    .swagger-ui .topbar { display: none; }
+  </style>
+</head>
+<body>
+  <div id="swagger-ui"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui-bundle.js"
+          integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+"
+          crossorigin="anonymous"></script>
+  <script>
+    // A fresh accession id per visit, so each visitor walks their own sample
+    // through the state machine instead of fighting over the shared demo data.
+    const TRY_ID = "TRY-" + Date.now().toString(36).toUpperCase();
+
+    fetch("/docs/openapi.json")
+      .then((res) => res.text())
+      .then((text) => {
+        const spec = JSON.parse(text.replaceAll("__TRY_ID__", TRY_ID));
+        const demoKey = spec["x-demo"] && spec["x-demo"].apiKey;
+
+        const ui = SwaggerUIBundle({
+          spec,
+          dom_id: "#swagger-ui",
+          deepLinking: true,
+          tryItOutEnabled: true,
+          displayRequestDuration: true,
+          defaultModelsExpandDepth: -1,
+          docExpansion: "list",
+          // Swagger UI pretty-prints JSON bodies, but the webhook's HMAC signature
+          // covers exact bytes. Send the webhook body minified, the way a storefront
+          // would, so the pre-filled demo signature matches.
+          requestInterceptor: (req) => {
+            if (req.url.includes("/api/v1/webhooks/") && typeof req.body === "string") {
+              try { req.body = JSON.stringify(JSON.parse(req.body)); } catch (_) { /* send as typed */ }
+            }
+            return req;
+          },
+          onComplete: () => {
+            if (demoKey) ui.preauthorizeApiKey("ApiKeyAuth", demoKey);
+          },
+        });
+      });
+  </script>
+</body>
+</html>

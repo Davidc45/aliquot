@@ -2,7 +2,7 @@
 
 A sample chain-of-custody and kit-order middleware API: Flask + Postgres, containerized, with HMAC-verified webhook intake and enforced sample state-machine transitions.
 
-**Live:** https://aliquot.onrender.com · **Try it:** [Postman collection](#try-it-live--no-setup-required) (17 requests, pass/fail checks included)
+**▶ Try it in your browser:** https://aliquot.onrender.com/docs (no account, no install, demo key pre-filled)
 
 ## What it does
 
@@ -15,15 +15,19 @@ Aliquot models the two halves of a typical lab-ops backend:
 
 The API is deployed on Render with Postgres on Neon. It runs on Render's free tier, so **the first request after it's been idle can take up to a minute** while the instance wakes. Requests are fast after that.
 
-### Option 1: Postman (recommended)
+### Option 1: In your browser (recommended)
 
-1. In Postman (desktop or [web](https://web.postman.co)), click **Import** → **Link** and paste:
-   ```
-   https://raw.githubusercontent.com/Davidc45/aliquot/main/aliquot.postman_collection.json
-   ```
-2. Open the **Aliquot API — live demo** collection and click **Run** to execute everything in order, or click through the requests one at a time.
+Open **https://aliquot.onrender.com/docs**. It's interactive Swagger UI served by the API itself, with the demo API key already filled in: open an endpoint and click **Execute**.
 
-The base URL, API key, and webhook signature are already set as collection variables. The collection has three folders:
+Each visit generates its own accession id and pre-fills it everywhere, so you can register a sample and walk it through the state machine (pick each step from the **Examples** dropdown, including an illegal skip that returns 409) without colliding with other visitors. The webhook endpoint comes pre-filled with a signed order, so you can watch a replay get ignored, or edit a value and watch the signature check reject it.
+
+### Option 2: Postman
+
+For an automated run with pass/fail checks (17 requests, 34 assertions): in Postman click **Import** → **Link**, paste the URL below, then **Run** the collection. Postman requires an account; the browser option above doesn't.
+
+```
+https://raw.githubusercontent.com/Davidc45/aliquot/main/aliquot.postman_collection.json
+```
 
 | Folder | What it shows |
 |---|---|
@@ -31,9 +35,7 @@ The base URL, API key, and webhook signature are already set as collection varia
 | **2 · Walk your own sample through the state machine** | Registers a fresh sample with a unique accession id, moves it to `COMPLETE`, and hits two illegal transitions along the way (409s) |
 | **3 · Error handling** | 401 (missing key, forged webhook), 422 (field-level validation), 409 (duplicate accession id), 404 |
 
-Folder 2 creates a new sample on every run, so it always starts from `REGISTERED` no matter what earlier visitors did.
-
-### Option 2: curl
+### Option 3: curl
 
 ```bash
 BASE=https://aliquot.onrender.com
@@ -124,7 +126,10 @@ Migrations apply in dependency order: `customers → storage_locations → kit_o
 
 ## API surface
 
+The full contract (request/response schemas, examples, error codes) is in [`app/docs/openapi.json`](app/docs/openapi.json) and rendered at [`/docs`](https://aliquot.onrender.com/docs).
+
 ```
+GET    /docs                                       interactive API docs (/ redirects here)
 GET    /health/
 
 GET    /api/v1/samples                             list + filter (?status=) + paginate (?page=, ?per_page=)
@@ -197,7 +202,7 @@ cp .env.example .env   # fill in SECRET_KEY, WEBHOOK_SECRET, API_KEY (see below)
 docker compose up --build
 ```
 
-Compose starts Postgres 16 alongside the app and wires up `DATABASE_URL` for you. Migrations run automatically on container start, and the API is then live at `http://localhost:5000`. To use the Postman collection against it, change the `baseUrl` and `apiKey` collection variables. The demo webhook signature only matches the live deployment's secret, so sign your own payloads locally:
+Compose starts Postgres 16 alongside the app and wires up `DATABASE_URL` for you. Migrations run automatically on container start, and the API is then live at `http://localhost:5000`, with docs at `http://localhost:5000/docs` (click **Authorize** to enter your own `API_KEY`). The demo key and webhook signature only match the live deployment's secrets, so sign your own payloads locally:
 
 ```bash
 python -c "import hmac,hashlib,sys; print(hmac.new(b'YOUR_WEBHOOK_SECRET', open(sys.argv[1],'rb').read(), hashlib.sha256).hexdigest())" payload.json
@@ -241,6 +246,7 @@ app/
 ├── extensions.py        db, migrate — instantiated bare
 ├── errors.py            exception hierarchy + consistent JSON error envelope
 ├── auth/decorators.py   @require_api_key
+├── docs/                OpenAPI spec + Swagger UI page served at /docs
 ├── health/              health check route
 ├── orders/              Customer, KitOrder models
 ├── storage/             StorageLocation model

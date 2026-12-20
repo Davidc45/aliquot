@@ -2,7 +2,7 @@
 import os
 import time
 
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, redirect, url_for
 
 from app.config import config_mapping
 from app.errors import APIError
@@ -34,7 +34,7 @@ def create_app(config_name=None):
 
     @app.route("/")
     def index():
-        return "WELCOME TO THE HOME PAGE THIS IS ALL THE FRONTEND WE HAVE FOR NOW"
+        return redirect(url_for("docs.swagger_ui"))
 
     @app.before_request
     def start_timer():
@@ -47,8 +47,10 @@ def create_app(config_name=None):
         return response
 
 
+    from app.docs import docs_bp
     from app.health.routes import health_bp
     from app.samples.routes import samples_bp
+    app.register_blueprint(docs_bp, url_prefix="/docs")
     app.register_blueprint(health_bp, url_prefix="/health")
     app.register_blueprint(samples_bp, url_prefix="/api/v1/samples")
     app.register_blueprint(webhooks_bp, url_prefix="/api/v1/webhooks")
